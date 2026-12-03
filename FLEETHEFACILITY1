@@ -1,0 +1,541 @@
+-- ============================================================
+-- Fire X Scripts | Universal Loader (PC + Mobile)
+-- Same key flow, same Speed 36, same analytics, same endpoints.
+-- Platform gaps are resolved at runtime instead of at paste time:
+--   * HTTP backend : syn / http.request / http_request / request / HttpService
+--   * GUI parent   : gethui -> CoreGui -> PlayerGui
+--   * Clipboard    : setclipboard / toclipboard / Clipboard.set
+--   * Files        : writefile / readfile / isfile when the executor has them
+--   * UI           : scales to viewport, drags with mouse and touch
+-- ============================================================
+
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local ENV = (getgenv and getgenv()) or _G
+
+local function pick(name)
+	local value = ENV[name]
+	if value ~= nil then
+		return value
+	end
+	local ok, fallback = pcall(function()
+		return _G[name]
+	end)
+	if ok then
+		return fallback
+	end
+	return nil
+end
+
+local function buildRequestChain()
+	local chain = {}
+
+	local syn = pick("syn")
+	if type(syn) == "table" and type(syn.request) == "function" then
+		chain[#chain + 1] = syn.request
+	end
+
+	local http = pick("http")
+	if type(http) == "table" and type(http.request) == "function" then
+		chain[#chain + 1] = http.request
+	end
+
+	for _, name in ipairs({ "http_request", "httpRequest", "httprequest", "request" }) do
+		local fn = pick(name)
+		if type(fn) == "function" then
+			chain[#chain + 1] = fn
+		end
+	end
+
+	-- Last resort: the engine's own HTTP client. Same shape as executor request().
+	chain[#chain + 1] = function(t)
+		local response = HttpService:RequestAsync({
+			Url = t.Url,
+			Method = t.Method or "GET",
+			Headers = t.Headers,
+			Body = t.Body,
+		})
+		return {
+			Success = response.Success,
+			StatusCode = response.StatusCode,
+			StatusMessage = response.StatusMessage,
+			Headers = response.Headers,
+			Body = response.Body,
+		}
+	end
+
+	return chain
+end
+
+local REQUEST_CHAIN = buildRequestChain()
+
+local function rawRequest(t)
+	for _, fn in ipairs(REQUEST_CHAIN) do
+		local ok, response = pcall(fn, t)
+		if ok and type(response) == "table" then
+			return response
+		end
+	end
+	return nil
+end
+
+local function httpGet(url)
+	local getter = pick("HttpGet")
+	if type(getter) == "function" then
+		local ok, body = pcall(getter, url)
+		if ok and type(body) == "string" and #body > 0 then
+			return body
+		end
+	end
+
+	local ok, body = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if ok and type(body) == "string" and #body > 0 then
+		return body
+	end
+
+	local response = rawRequest({ Url = url, Method = "GET" })
+	if response and type(response.Body) == "string" and #response.Body > 0 then
+		return response.Body
+	end
+
+	return nil
+end
+
+local function setClipboardSafe(text)
+	for _, name in ipairs({ "setclipboard", "toclipboard", "set_clipboard" }) do
+		local fn = pick(name)
+		if type(fn) == "function" then
+			local ok = pcall(fn, text)
+			if ok then
+				return true
+			end
+		end
+	end
+
+	local clipboard = pick("Clipboard")
+	if type(clipboard) == "table" and type(clipboard.set) == "function" then
+		local ok = pcall(clipboard.set, text)
+		if ok then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function hardwareId(fallback)
+	local fn = pick("gethwid")
+	if type(fn) == "function" then
+		local ok, value = pcall(fn)
+		if ok and type(value) == "string" and #value > 0 then
+			return value
+		end
+		ok, value = pcall(fn, true)
+		if ok and type(value) == "string" and #value > 0 then
+			return value
+		end
+	end
+	return fallback
+end
+
+local function fileRead(path)
+	local fn = pick("readfile")
+	if type(fn) ~= "function" then
+		return nil
+	end
+	local ok, value = pcall(fn, path)
+	if ok and type(value) == "string" then
+		return value
+	end
+	return nil
+end
+
+local function fileExists(path)
+	local fn = pick("isfile")
+	if type(fn) == "function" then
+		local ok, value = pcall(fn, path)
+		return ok and value == true
+	end
+	return fileRead(path) ~= nil
+end
+
+local function fileWrite(path, data)
+	local fn = pick("writefile")
+	if type(fn) ~= "function" then
+		return false
+	end
+	return (pcall(fn, path, data))
+end
+
+local function boot()
+	local LocalPlayer = Players.LocalPlayer
+	if not LocalPlayer then
+		repeat
+			task.wait()
+		until Players.LocalPlayer
+		LocalPlayer = Players.LocalPlayer
+	end
+
+	local SB_HOST = "clgopzhigtwlcnonxewo" .. ".supabase.co"
+	local API_URL = "https://" .. SB_HOST .. "/functions/v1/license-api"
+
+	local GH_HOST = "amanyadav989796-design" .. ".github.io"
+	local WEBSITE_URL = "https://" .. GH_HOST .. "/firex-keys/?account_id=" .. tostring(LocalPlayer.UserId)
+
+	local PAYLOAD_URL = "https://flowauth.net/v1/loaders/d898da8eb28122b7dfaf89b20f926d54.lua"
+
+	local ACCOUNT_ID = tostring(LocalPlayer.UserId)
+	local DEVICE_ID = hardwareId(ACCOUNT_ID)
+	local KEY_FILE = "FireX_Key_" .. ACCOUNT_ID .. ".txt"
+
+	local function getSafeGuiParent()
+		local getter = pick("gethui")
+		if type(getter) == "function" then
+			local ok, hidden = pcall(getter)
+			if ok and typeof(hidden) == "Instance" then
+				return hidden
+			end
+		end
+
+		local ok, coreGui = pcall(function()
+			return game:GetService("CoreGui")
+		end)
+		if ok and coreGui then
+			return coreGui
+		end
+
+		return LocalPlayer:WaitForChild("PlayerGui")
+	end
+
+	local GuiParent = getSafeGuiParent()
+	local oldGui = GuiParent:FindFirstChild("FireXKeySystem")
+	if oldGui then
+		oldGui:Destroy()
+	end
+
+	local function postJson(endpoint, payload)
+		local ok, response = pcall(function()
+			return rawRequest({
+				Url = API_URL .. endpoint,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = HttpService:JSONEncode(payload),
+			})
+		end)
+		if ok and response and response.Body then
+			local decodeOk, data = pcall(function()
+				return HttpService:JSONDecode(response.Body)
+			end)
+			if decodeOk then
+				return data
+			end
+		end
+		return nil
+	end
+
+	local analyticsStarted = false
+	local function StartFireXAnalytics()
+		if analyticsStarted then return end
+		analyticsStarted = true
+		task.spawn(function()
+			local sRes = postJson("/session-start", { account_id = ACCOUNT_ID })
+			local sid = sRes and sRes.session_id
+			if not sid then return end
+			while task.wait(60) do
+				if not Players.LocalPlayer then break end
+				postJson("/session-ping", { session_id = sid, seconds = 60 })
+			end
+		end)
+	end
+
+	-- Universal Speed 36 (same behaviour on desktop and touch clients)
+	local speedStarted = false
+	local function StartUniversalSpeed36()
+		if speedStarted then return end
+		speedStarted = true
+		local TARGET_SPEED = 36
+
+		local function applyWalkSpeed(char)
+			if not char then return end
+			local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+			if hum then
+				hum.WalkSpeed = TARGET_SPEED
+				hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+					if hum.WalkSpeed ~= TARGET_SPEED then
+						hum.WalkSpeed = TARGET_SPEED
+					end
+				end)
+			end
+		end
+
+		if LocalPlayer.Character then applyWalkSpeed(LocalPlayer.Character) end
+		LocalPlayer.CharacterAdded:Connect(applyWalkSpeed)
+
+		RunService.Heartbeat:Connect(function(dt)
+			local char = LocalPlayer.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if hum and root and hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed < TARGET_SPEED then
+				root.CFrame = root.CFrame + (hum.MoveDirection * (TARGET_SPEED - hum.WalkSpeed) * dt)
+			end
+		end)
+	end
+
+	local mainLoaded = false
+	local function LoadPayload()
+		if mainLoaded then return end
+		mainLoaded = true
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local source = httpGet(PAYLOAD_URL)
+				if not source or source == "" then
+					error("payload download failed", 0)
+				end
+				if source:match("^%s*<") then
+					error("payload URL returned HTML instead of Luau", 0)
+				end
+				local compile = loadstring or (getfenv and getfenv().loadstring)
+				local loader = compile and compile(source)
+				if not loader then
+					error("payload did not compile", 0)
+				end
+				_G.script_key = nil
+				local env = (getgenv and getgenv()) or _G
+				env.script_key = nil
+				local result = loader(nil)
+				if result == false then
+					error("payload loader returned false", 0)
+				end
+			end)
+			if not ok then warn("[Fire X Gate] " .. tostring(err)) end
+		end)
+	end
+
+	-- 1. Immediate Server Auto-Check
+	local statusRes = postJson("/status", { account_id = ACCOUNT_ID, device_id = DEVICE_ID })
+	if statusRes and statusRes.has_active_key == true then
+		LoadPayload()
+		return
+	end
+
+	-- 2. Saved Key Fallback
+	if fileExists(KEY_FILE) then
+		local savedKey = (fileRead(KEY_FILE) or ""):gsub("[^%w%-]", "")
+		if savedKey ~= "" then
+			local vRes = postJson("/verify", { account_id = ACCOUNT_ID, device_id = DEVICE_ID, key = savedKey })
+			if vRes and vRes.authenticated == true then
+				LoadPayload()
+				return
+			end
+		end
+	end
+
+	-- 3. Key Verification UI with Prominent IMPORTANT Rejoin Banner
+	local BASE_W, BASE_H = 360, 285
+
+	local ScreenGui = Instance.new("ScreenGui")
+	ScreenGui.Name = "FireXKeySystem"
+	ScreenGui.ResetOnSpawn = false
+	ScreenGui.IgnoreGuiInset = true
+	ScreenGui.DisplayOrder = 999
+	ScreenGui.Parent = GuiParent
+
+	local Frame = Instance.new("Frame")
+	Frame.Name = "Panel"
+	Frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	Frame.Position = UDim2.new(0.5, 0, 0.5, 0)
+	Frame.Size = UDim2.new(0, BASE_W, 0, BASE_H)
+	Frame.BackgroundColor3 = Color3.fromRGB(20, 24, 33)
+	Frame.BorderSizePixel = 0
+	Frame.Active = true
+	Frame.Parent = ScreenGui
+	Instance.new("UICorner", Frame).CornerRadius = UDim.new(0, 12)
+
+	local FrameStroke = Instance.new("UIStroke", Frame)
+	FrameStroke.Color = Color3.fromRGB(255, 140, 59)
+	FrameStroke.Thickness = 1
+	FrameStroke.Transparency = 0.65
+
+	local UI_SCALE = Instance.new("UIScale", Frame)
+	local function updateScale()
+		local camera = workspace.CurrentCamera
+		local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+		local scale = math.min((viewport.X - 28) / BASE_W, (viewport.Y - 28) / BASE_H)
+		UI_SCALE.Scale = math.clamp(scale, 0.55, 1.15)
+	end
+	updateScale()
+	pcall(function()
+		workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+	end)
+
+	-- Prominent IMPORTANT Rejoin Banner at the Top
+	local NoticeBox = Instance.new("Frame", Frame)
+	NoticeBox.Size = UDim2.new(1, -20, 0, 46)
+	NoticeBox.Position = UDim2.new(0, 10, 0, 10)
+	NoticeBox.BackgroundColor3 = Color3.fromRGB(185, 28, 28)
+	NoticeBox.BorderSizePixel = 0
+	Instance.new("UICorner", NoticeBox).CornerRadius = UDim.new(0, 8)
+
+	local NoticeLbl = Instance.new("TextLabel", NoticeBox)
+	NoticeLbl.Size = UDim2.new(1, -12, 1, -6)
+	NoticeLbl.Position = UDim2.new(0, 6, 0, 3)
+	NoticeLbl.BackgroundTransparency = 1
+	NoticeLbl.Text = "IMPORTANT: REJOIN THE GAME IF KEY DOES NOT WORK!"
+	NoticeLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+	NoticeLbl.Font = Enum.Font.GothamBlack
+	NoticeLbl.TextSize = 13
+	NoticeLbl.TextWrapped = true
+
+	local Title = Instance.new("TextLabel", Frame)
+	Title.Size = UDim2.new(1, -20, 0, 30)
+	Title.Position = UDim2.new(0, 10, 0, 62)
+	Title.BackgroundTransparency = 1
+	Title.Text = "Fire X Scripts â€” Key Verification"
+	Title.TextColor3 = Color3.fromRGB(255, 140, 59)
+	Title.Font = Enum.Font.GothamBold
+	Title.TextSize = 16
+
+	local StatusLbl = Instance.new("TextLabel", Frame)
+	StatusLbl.Size = UDim2.new(1, -24, 0, 40)
+	StatusLbl.Position = UDim2.new(0, 12, 0, 94)
+	StatusLbl.BackgroundTransparency = 1
+	StatusLbl.Text = "Key required. Copy website link to generate your key."
+	StatusLbl.TextColor3 = Color3.fromRGB(180, 190, 205)
+	StatusLbl.Font = Enum.Font.Gotham
+	StatusLbl.TextSize = 12
+	StatusLbl.TextWrapped = true
+	StatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+
+	local KeyBox = Instance.new("TextBox", Frame)
+	KeyBox.Size = UDim2.new(1, -24, 0, 38)
+	KeyBox.Position = UDim2.new(0, 12, 0, 140)
+	KeyBox.BackgroundColor3 = Color3.fromRGB(12, 15, 22)
+	KeyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	KeyBox.PlaceholderText = "Paste your Fire X Key here..."
+	KeyBox.PlaceholderColor3 = Color3.fromRGB(110, 120, 135)
+	KeyBox.Text = ""
+	KeyBox.ClearTextOnFocus = false
+	KeyBox.Font = Enum.Font.Code
+	KeyBox.TextSize = 13
+	Instance.new("UICorner", KeyBox).CornerRadius = UDim.new(0, 8)
+
+	local VerifyBtn = Instance.new("TextButton", Frame)
+	VerifyBtn.Size = UDim2.new(0.47, 0, 0, 42)
+	VerifyBtn.Position = UDim2.new(0, 12, 0, 192)
+	VerifyBtn.BackgroundColor3 = Color3.fromRGB(16, 185, 129)
+	VerifyBtn.Text = "Verify Key"
+	VerifyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	VerifyBtn.Font = Enum.Font.GothamBold
+	VerifyBtn.TextSize = 14
+	VerifyBtn.AutoButtonColor = true
+	Instance.new("UICorner", VerifyBtn).CornerRadius = UDim.new(0, 8)
+
+	local CopyBtn = Instance.new("TextButton", Frame)
+	CopyBtn.Size = UDim2.new(0.47, 0, 0, 42)
+	CopyBtn.Position = UDim2.new(0.53, -12, 0, 192)
+	CopyBtn.BackgroundColor3 = Color3.fromRGB(255, 107, 0)
+	CopyBtn.Text = "Copy Key Link"
+	CopyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	CopyBtn.Font = Enum.Font.GothamBold
+	CopyBtn.TextSize = 14
+	CopyBtn.AutoButtonColor = true
+	Instance.new("UICorner", CopyBtn).CornerRadius = UDim.new(0, 8)
+
+	local FooterLbl = Instance.new("TextLabel", Frame)
+	FooterLbl.Size = UDim2.new(1, -24, 0, 20)
+	FooterLbl.Position = UDim2.new(0, 12, 1, -32)
+	FooterLbl.BackgroundTransparency = 1
+	FooterLbl.Text = "Drag this panel to move it"
+	FooterLbl.TextColor3 = Color3.fromRGB(95, 105, 120)
+	FooterLbl.Font = Enum.Font.Gotham
+	FooterLbl.TextSize = 11
+
+	-- Drag: works with mouse and touch, ignores the text box while typing
+	local dragging, dragStart, startPos = false, nil, nil
+
+	Frame.InputBegan:Connect(function(input)
+		if UserInputService:GetFocusedTextBox() then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = Frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = input.Position - dragStart
+			Frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	local function unlockAndClose()
+		if ScreenGui and ScreenGui.Parent then
+			ScreenGui:Destroy()
+		end
+		LoadPayload()
+	end
+
+	-- Auto-detect key generation every 4 seconds
+	task.spawn(function()
+		while ScreenGui and ScreenGui.Parent and not mainLoaded do
+			task.wait(4)
+			local liveStatus = postJson("/status", { account_id = ACCOUNT_ID, device_id = DEVICE_ID })
+			if liveStatus and liveStatus.has_active_key == true then
+				unlockAndClose()
+				break
+			end
+		end
+	end)
+
+	CopyBtn.MouseButton1Click:Connect(function()
+		if setClipboardSafe(WEBSITE_URL) then
+			StatusLbl.Text = "Website link copied! Complete task in browser to unlock."
+		else
+			StatusLbl.Text = WEBSITE_URL
+		end
+	end)
+
+	VerifyBtn.MouseButton1Click:Connect(function()
+		local entered = KeyBox.Text:gsub("[^%w%-]", "")
+		StatusLbl.Text = "Checking with Fire X Server..."
+
+		local liveStatus = postJson("/status", { account_id = ACCOUNT_ID, device_id = DEVICE_ID })
+		if liveStatus and liveStatus.has_active_key == true then
+			if entered ~= "" then fileWrite(KEY_FILE, entered) end
+			unlockAndClose()
+			return
+		end
+
+		if entered == "" then
+			StatusLbl.Text = "Please paste your key first!"
+			return
+		end
+
+		local res = postJson("/verify", { account_id = ACCOUNT_ID, device_id = DEVICE_ID, key = entered })
+		if res and res.authenticated == true then
+			fileWrite(KEY_FILE, entered)
+			unlockAndClose()
+		else
+			StatusLbl.Text = (res and res.error) or "Invalid or expired key!"
+		end
+	end)
+end
+
+boot()
